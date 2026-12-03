@@ -10,10 +10,11 @@
 import type {
   InjectedSearchRecord,
   PageIndex,
+  SearchChanges,
   SearchEngine,
   SearchResult,
 } from "@dune/plugin-api";
-import { create, insertMultiple, search } from "@orama/orama";
+import { create, insertMultiple, remove, search } from "@orama/orama";
 import type { AnySchema, Orama, Results } from "@orama/orama";
 
 /** Options for {@link createOramaEngine}. */
@@ -72,8 +73,16 @@ export function createOramaEngine(
   // deno-lint-ignore no-explicit-any
   let db: Orama<any> | null = null;
 
-  // Route → Orama internal ID, needed for updates.
-  const routeToId = new Map<string, string>();
+  // Route → the Orama IDs of its documents (language variants share a route), needed for updates.
+  const routeToIds = new Map<string, string[]>();
+
+  function rememberIds(docs: OramaDoc[], ids: unknown[]): void {
+    for (let i = 0; i < docs.length; i++) {
+      const list = routeToIds.get(docs[i].route) ?? [];
+      list.push(ids[i] as string);
+      routeToIds.set(docs[i].route, list);
+    }
+  }
 
   async function createDb() {
     return await create({ schema: SCHEMA as AnySchema });
@@ -129,7 +138,7 @@ export function createOramaEngine(
   return {
     async build(): Promise<void> {
       db = await createDb();
-      routeToId.clear();
+      routeToIds.clear();
 
       const published = pages.filter((p) => p.published && p.route);
       const docs: OramaDoc[] = await Promise.all(
@@ -146,9 +155,44 @@ export function createOramaEngine(
         // insertMultiple returns array of generated IDs
         // deno-lint-ignore no-explicit-any
         const ids = await insertMultiple(db, allDocs as any[]);
-        for (let i = 0; i < allDocs.length; i++) {
-          routeToId.set(allDocs[i].route, ids[i] as string);
-        }
+        rememberIds(allDocs, ids);
+      }
+    },
+
+    /**
+     * Apply a content change: take out the documents of every route that changed
+     * and put back the current ones for those routes. Everything else stays.
+     */
+    async update(changes: SearchChanges): Promise<void> {
+      if (!db) throw new Error("the Orama index is not built yet");
+      pages = changes.pages;
+
+      const routes = new Set<string>();
+      for (const p of [...changes.remove, ...changes.upsert]) {
+        if (p.route) routes.add(p.route);
+      }
+      for (
+        const r of [...changes.injected.remove, ...changes.injected.upsert]
+      ) routes.add(r.route);
+
+      for (const route of routes) {
+        for (const id of routeToIds.get(route) ?? []) await remove(db, id);
+        routeToIds.delete(route);
+      }
+
+      // Documents that share a route are put back together, so one of them changing
+      // does not leave the others out.
+      const docs: OramaDoc[] = [];
+      for (const p of changes.pages) {
+        if (!p.published || !p.route || !routes.has(p.route)) continue;
+        docs.push(pageToDoc(p, loadText ? await loadText(p) : ""));
+      }
+      for (const r of changes.injected.all) {
+        if (routes.has(r.route)) docs.push(injectedToDoc(r));
+      }
+      if (docs.length > 0) {
+        // deno-lint-ignore no-explicit-any
+        rememberIds(docs, await insertMultiple(db, docs as any[]));
       }
     },
 
