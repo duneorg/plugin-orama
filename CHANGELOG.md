@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **`update()`: Dune tells the engine what changed (duneorg/dune#226).** After a
+  save, a Dune release that calls `update()` passes the pages and records that
+  were added, changed or removed. The engine takes the documents of those routes
+  out of the index and puts the current ones back, instead of reading every page
+  and building the whole index again. Older Dune versions keep calling
+  `rebuild()`.
+
+### Changed
+
+- Depends on `@dune/plugin-api` 2.1.0 (exact), for `SearchEngine.update`.
+
 ## [1.1.0] — 2026-11-13
 
 ### Changed
